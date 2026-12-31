@@ -244,7 +244,7 @@ function studyRecord(card, task, editable, remove) {
   }).className='outline';
 }
 function sharedSchedule(card,shared) {
-  el('small','行事',card); el('p',shared?.event || '―',card);
+  el('small','行事•連絡等',card); el('p',shared?.event || '―',card);
   el('small','時間割・準備物・宿題',card);
   for(const [period,item] of Object.entries(shared?.periods || {})) {
     const line = el('div',period+'校時　'+item.subject,card,'entry');
@@ -442,7 +442,7 @@ function schedule() {
   el('h2','学級の予定を編集',panel);
   chooser(panel);
   const day = shift(monday,selectedDay), current = db.lessons[day];
-  const event = field(panel,'行事',current?.event);
+  const event = field(panel,'行事•連絡等',current?.event);
   const periods=[];
   const shortcuts=el('div',undefined,panel,'bar');
   for(let period=1;period<=6;period++) {
