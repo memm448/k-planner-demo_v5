@@ -1,0 +1,352 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>玖島中 週間手帳｜操作デモ</title>
+<style>
+*{box-sizing:border-box} body{margin:0;background:#f1f5f3;color:#172c26;font:16px/1.55 system-ui,sans-serif}header,main{padding:20px max(20px,calc((100vw - 1440px)/2))}header{background:#173b32;color:white}h1,h2,h3,p{margin:0 0 12px}label{display:block;margin:5px 0}input,textarea,select,button{font:inherit;padding:7px;border:1px solid #8aa197;border-radius:5px}input:not([type=checkbox]),textarea{width:100%}textarea{min-height:70px;resize:vertical}button{background:#23604f;color:white;cursor:pointer}button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:3px solid #c17523} .bar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:14px}.week{display:grid;grid-template-columns:repeat(7,minmax(155px,1fr));gap:9px;overflow:auto;padding-bottom:12px}.day,section{background:white;border:1px solid #cddcd5;border-radius:8px;padding:12px}.day h3{border-bottom:2px solid #a6ccbc}.entry{padding:5px 0;border-bottom:1px solid #dce7e1}.entry small,small{display:block;color:#38564c;white-space:pre-wrap}.reply{background:#e8f2ed;padding:8px;white-space:pre-wrap}table{border-collapse:collapse;width:100%;min-width:590px}th,td{padding:8px;text-align:left;border-bottom:1px solid #cddcd5;vertical-align:top} .scroll{overflow:auto}fieldset{margin:8px 0;border:1px solid #cddcd5}#status{min-height:1.6em;color:#285647}
+
+.day .quick{width:100%;margin-bottom:10px}
+.private{border-top:1px solid #cddcd5;margin-top:12px;padding-top:8px}
+.private h4{margin:0 0 6px}
+.private p{overflow-wrap:anywhere;white-space:pre-wrap}
+.private details{margin-top:8px}
+.private summary{cursor:pointer;color:#23604f}
+.outline{background:white;color:#23604f;border-color:#23604f}
+.lesson-editor{scroll-margin-top:12px}
+
+.weekly-layout{display:grid;grid-template-columns:220px minmax(0,1fr);gap:12px;align-items:start}
+.weekly-summary{background:#e8f2ed;border:1px solid #c1d8cd;border-radius:8px;padding:12px;overflow-wrap:anywhere}
+.weekly-summary h3,.weekly-summary h4{margin:0 0 8px}
+.weekly-totals{margin:0 0 8px;display:grid;gap:2px}
+.weekly-totals dt{font-size:.88rem;color:#38564c}
+.weekly-totals dd{margin:0 0 5px;font-weight:700}
+.weekly-summary h4{margin-top:14px}
+.weekly-reflections{list-style:none;margin:0;padding:0}
+.weekly-reflections li{padding:7px 0;border-top:1px solid #c1d8cd}
+.weekly-reflections p{margin:2px 0;white-space:pre-wrap;font-size:.9rem}
+@media(max-width:720px){.weekly-layout{grid-template-columns:minmax(0,1fr)}.weekly-reflections{display:grid;grid-template-columns:repeat(auto-fit,minmax(115px,1fr));gap:8px}}
+.day details summary{cursor:pointer;color:#23604f;overflow-wrap:anywhere}
+</style>
+</head>
+<body>
+<header><h1>玖島中 週間手帳</h1><p>架空データの操作デモ。実名や実際の日記は入力しないでください。</p></header>
+<main>
+<div class="bar">
+<label>利用者 <select id="role"><option value="a">１年１組１番（学習係）</option><option value="b">１年１組２番（生徒）</option><option value="teacher">１年１組の担任</option></select></label>
+<button id="prev">前の週</button><strong id="range"></strong><button id="next">次の週</button>
+</div>
+<p id="status" role="status"></p>
+<div id="view"></div>
+</main>
+<script>
+'use strict';
+const names = {a:'１年１組１番', b:'１年１組２番'};
+const weekdays = ['月','火','水','木','金','土','日'];
+const stateKey = 'kushima-demo-v1';
+const date = value => new Date(value + 'T12:00:00Z');
+const iso = value => value.toISOString().slice(0,10);
+function shift(value, days) {
+  const result = date(value);
+  result.setUTCDate(result.getUTCDate() + days);
+  return iso(result);
+}
+const today = new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Tokyo'}).format(new Date());
+let monday = shift(today, -((date(today).getUTCDay()+6)%7));
+const seed = {
+  lessons:{[monday]:{event:'図書返却日', periods:{1:{subject:'国語',bring:'教科書',homework:'漢字練習'},2:{subject:'数学',bring:'定規',homework:'ワーク p.24'}}}},
+  personal:{a:{[monday]:{tasks:[{title:'数学ワーク',plannedStart:'17:00',plannedEnd:'17:20',planned:20,done:true,actualStart:'17:02',actualEnd:'17:20',actual:18}],mood:'落ち着いた',journal:'早めに取りかかることができた。',reply:'明日も始める時刻を決めてみましょう。'}},b:{}}
+};
+let db = structuredClone(seed);
+try { const saved = localStorage.getItem(stateKey); if(saved) db = JSON.parse(saved); } catch {}
+let selectedDay = 0;
+let target = 'a';
+let pane = '';
+const role = document.querySelector('#role');
+const view = document.querySelector('#view');
+const notice = document.querySelector('#status');
+function el(tag, text, parent, className) {
+  const node = document.createElement(tag);
+  if(text !== undefined) node.textContent = text;
+  if(className) node.className = className;
+  if(parent) parent.append(node);
+  return node;
+}
+function button(parent, label, action) {
+  const node = el('button',label,parent);
+  node.type = 'button';
+  node.onclick = action;
+  return node;
+}
+function field(parent, label, value, tag = 'input', type = 'text') {
+  const wrapper = el('label',label,parent);
+  const input = el(tag,undefined,wrapper);
+  if(tag === 'input') input.type = type;
+  input.value = value ?? '';
+  input.maxLength = 1000;
+  if(type === 'number') { input.min = 0; input.max = 1440; input.step = 1; }
+  return input;
+}
+function select(parent, label, items, value, action) {
+  const wrapper = el('label',label,parent);
+  const input = el('select',undefined,wrapper);
+  for(const [key,title] of items) el('option',title,input).value = key;
+  input.value = value;
+  input.onchange = () => action(input.value);
+  return input;
+}
+function stored(person, day) { return db.personal[person][day] || {tasks:[],mood:'',journal:'',reply:''}; }
+function record(person, day) { return db.personal[person][day] ??= {tasks:[],mood:'',journal:'',reply:''}; }
+function save() {
+  let status = '保存しました。';
+  try {localStorage.setItem(stateKey,JSON.stringify(db));} catch {status = 'この画面に反映しました。ブラウザを閉じると記録が消える場合があります。';}
+  render();
+  notice.textContent = status;
+}
+function dayLabel(day, index) { return day.slice(5).replace('-','/') + '（'+weekdays[index]+'）'; }
+function chooser(parent) {
+  select(parent,'日付',weekdays.map((_, index) => [String(index),dayLabel(shift(monday,index),index)]),String(selectedDay),value=>{selectedDay=Number(value);render();});
+}
+function privateSchedule(card, person, day, editable) {
+  const area = el('div',undefined,card,'private');
+  el('h4','自分の予定',area);
+  const events = stored(person,day).events || [];
+  if(!events.length) el('small','予定なし',area);
+  events.forEach((event,index)=>{
+    const line = el('div',undefined,area,'entry');
+    el('p',[event.time,event.title].filter(Boolean).join('　'),line);
+    if(editable) {
+      const editor = el('details',undefined,line);
+      el('summary','予定を編集',editor);
+      eventFields(editor,event,updated=>{events[index]=updated;save();},'変更を保存');
+      button(editor,'予定を削除',()=>{
+        if(confirm('この予定を削除しますか？')) {events.splice(index,1);save();}
+      }).className='outline';
+    }
+  });
+  if(editable) {
+    const editor = el('details',undefined,area);
+    el('summary','＋ 自分の予定を追加',editor);
+    eventFields(editor,{},event=>{
+      const dayRecord = record(person,day);
+      (dayRecord.events ??= []).push(event);
+      save();
+    },'予定を保存');
+  }
+}
+function eventFields(parent, event, commit, label) {
+  const title=field(parent,'予定の内容',event.title);
+  const time=field(parent,'開始時刻（任意）',event.time,'input','time');
+  button(parent,label,()=>{
+    if(!title.value.trim()) {
+      notice.textContent='予定の内容を入力してください。';
+      title.focus();
+      return;
+    }
+    commit({title:title.value.trim(),time:time.value});
+  });
+}
+function weeklySummary(parent, records) {
+  const sidebar = el('aside',undefined,parent,'weekly-summary');
+  el('h3','１週間の学習記録',sidebar);
+  const tasks = records.flatMap(record=>record.tasks);
+  const completed = tasks.filter(task=>task.done);
+  const actual = completed.filter(task=>task.actual !== null);
+  const totalMinutes = items=>items.reduce((sum,task)=>sum+task.planned,0);
+  const totals = el('dl',undefined,sidebar,'weekly-totals');
+  for(const [label,value] of [
+    ['計画時間', totalMinutes(tasks)+'分'],
+    ['実際に学習した時間', actual.length ? actual.reduce((sum,task)=>sum+task.actual,0)+'分' : '未記録'],
+    ['計画の実行', tasks.length ? completed.length+'／'+tasks.length+'件完了（'+Math.round(100*completed.length/tasks.length)+'％）' : '計画なし']
+  ]) {
+    el('dt',label,totals);
+    el('dd',value,totals);
+  }
+  if(completed.length>actual.length) el('small','実績時間の未入力 '+(completed.length-actual.length)+'件',sidebar);
+
+  el('h4','毎日の振り返り',sidebar);
+  const list = el('ol',undefined,sidebar,'weekly-reflections');
+  records.forEach((record,index)=>{
+    const item = el('li',undefined,list);
+    el('strong',dayLabel(shift(monday,index),index),item);
+    if(record.mood) el('small',record.mood,item);
+    if(record.journal) el('p',record.journal,item);
+    if(!record.mood&&!record.journal) el('small','未記入',item);
+    if(record.reply) el('small','先生から：'+record.reply,item);
+  });
+}
+function canEditSchedule() {
+  return role.value === 'a' || role.value === 'teacher';
+}
+function duration(start,end) {
+  const toMinutes = time => Number(time.slice(0,2))*60 + Number(time.slice(3));
+  const valid = /^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/;
+  return valid.test(start) && valid.test(end) ? toMinutes(end)-toMinutes(start) : 0;
+}
+function timeFields(parent,start,end) {
+  return [
+    field(parent,'開始時刻',start,'input','time'),
+    field(parent,'終了時刻',end,'input','time')
+  ];
+}
+function studyRecord(card, task, editable, remove) {
+  const line = el('div',undefined,card,'entry');
+  const range = task.plannedStart ? task.plannedStart+'〜'+task.plannedEnd+'　' : '';
+  el('div',range+task.title+'（予定 '+task.planned+'分）',line);
+  if(task.done) {
+    const times = task.actualStart ? task.actualStart+'〜'+task.actualEnd+'　' : '';
+    el('small',task.actual === null ? '実施済み・時間未記録' : '実施　'+times+task.actual+'分',line);
+  }
+  if(!editable) return;
+  const editor = el('details',undefined,line);
+  el('summary',task.done ? '実施時刻を修正' : '実際の時刻が異なる場合',editor);
+  const [start,end] = timeFields(editor,task.actualStart ?? task.plannedStart,task.actualEnd ?? task.plannedEnd);
+  if(!task.plannedStart && !task.done) editor.open=true;
+  button(line,task.done ? '実施記録を更新' : '実施',()=>{
+    const minutes=duration(start.value,end.value);
+    if(minutes<=0) {
+      editor.open=true;
+      notice.textContent='開始・終了時刻を入力し、終了時刻を開始時刻より後にしてください。';
+      start.focus();
+      return;
+    }
+    Object.assign(task,{actualStart:start.value,actualEnd:end.value,actual:minutes,done:true});
+    save();
+  });
+  button(line,'削除',()=>{
+    if(confirm('この計画を削除しますか？')) {remove();save();}
+  }).className='outline';
+}
+function week(person, editable) {
+  el('h2',names[person]+'の週間手帳',view);
+  const layout = el('div',undefined,view,'weekly-layout');
+  const records = weekdays.map((_,index)=>stored(person,shift(monday,index)));
+  weeklySummary(layout,records);
+  const grid = el('div',undefined,layout,'week');
+  weekdays.forEach((_,index)=>{
+    const day = shift(monday,index), shared = db.lessons[day], personal = stored(person,day);
+    const card = el('article',undefined,grid,'day');
+    el('h3',dayLabel(day,index),card);
+    if(canEditSchedule()) {
+      const link=button(card,'学習連絡を入力',()=>{
+        selectedDay=index;
+        pane='schedule';
+        render();
+        document.querySelector('#period-1 input').focus();
+      });
+      link.className='quick';
+      link.setAttribute('aria-label',dayLabel(day,index)+'の学習連絡を入力');
+    }
+    el('small','行事',card); el('p',shared?.event || '―',card);
+    el('small','時間割・準備物・宿題',card);
+    for(const [period,item] of Object.entries(shared?.periods || {})) {
+      const line = el('div',period+'校時　'+item.subject,card,'entry');
+      if(item.bring) el('small','準備　'+item.bring,line);
+      if(item.homework) el('small','宿題　'+item.homework,line);
+    }
+    privateSchedule(card,person,day,editable);
+    el('h4','家庭学習',card);
+    personal.tasks.forEach((task,index)=>{
+      studyRecord(card,task,editable,()=>personal.tasks.splice(index,1));
+    });
+    if(editable) {
+      const editor=el('details',undefined,card);
+      el('summary','＋ 家庭学習の予定を入力',editor);
+      const title=field(editor,'学習内容','');
+      const [start,end]=timeFields(editor,'','');
+      button(editor,'計画を追加',()=>{
+        if(!title.value.trim()) {
+          notice.textContent='学習内容を入力してください。';
+          title.focus();
+          return;
+        }
+        const planned=duration(start.value,end.value);
+        if(planned<=0) {
+          notice.textContent='開始・終了時刻を入力し、終了時刻を開始時刻より後にしてください。';
+          start.focus();
+          return;
+        }
+        record(person,day).tasks.push({
+          title:title.value.trim(),plannedStart:start.value,plannedEnd:end.value,planned,done:false,actual:null
+        });
+        save();
+      });
+    }
+    el('h4','リフレクション',card);
+    if(editable) {
+      const mood = select(card,'気分',['','うれしい','落ち着いた','ふつう','疲れた','気が重い'].map(value=>[value,value||'選択']),personal.mood,()=>{});
+      const journal = field(card,'今日の振り返り',personal.journal,'textarea');
+      button(card,'振り返りを保存',()=>{Object.assign(record(person,day),{mood:mood.value,journal:journal.value.trim()});save();});
+    } else el('small',[personal.mood,personal.journal].filter(Boolean).join('　')||'未記入',card);
+    if(personal.reply) el('p','先生から\n'+personal.reply,card,'reply');
+  });
+}
+function schedule() {
+  if(!canEditSchedule()) return;
+  const panel = el('section',undefined,view);
+  el('h2','学級の予定を編集',panel);
+  chooser(panel);
+  const day = shift(monday,selectedDay), current = db.lessons[day];
+  const event = field(panel,'行事',current?.event);
+  const periods=[];
+  const shortcuts=el('div',undefined,panel,'bar');
+  for(let period=1;period<=6;period++) {
+    button(shortcuts,period+'校時を入力',()=>{
+      document.querySelector('#period-'+period+' input').focus();
+    }).className='outline';
+    const group=el('fieldset',undefined,panel,'lesson-editor');
+    group.id='period-'+period;
+    el('legend',period+'校時',group);
+    const item=current?.periods[period];
+    periods.push([field(group,'科目',item?.subject),field(group,'持ち物・準備物',item?.bring),field(group,'宿題',item?.homework)]);
+  }
+  button(panel,'学級の予定を保存',()=>{
+    if(!canEditSchedule()) return;
+    const result={event:event.value.trim(),periods:{}};
+    for(const [index,[subject,bring,homework]] of periods.entries()) {
+      if(!subject.value.trim()&&(bring.value.trim()||homework.value.trim())) {notice.textContent=(index+1)+'校時の科目を入力してください。';subject.focus();return;}
+      if(subject.value.trim()) result.periods[index+1]={subject:subject.value.trim(),bring:bring.value.trim(),homework:homework.value.trim()};
+    }
+    db.lessons[day]=result;save();
+  });
+}
+function teacher() {
+  el('h2','リフレクション一覧',view);
+  chooser(view);
+  const day = shift(monday,selectedDay);
+  const table=el('table',undefined,el('div',undefined,view,'scroll'));
+  const headings=el('tr',undefined,el('thead',undefined,table));
+  for(const title of ['生徒','気分・振り返り','返信']) el('th',title,headings).scope='col';
+  const body=el('tbody',undefined,table);
+  for(const [person,name] of Object.entries(names)) {
+    const row=el('tr',undefined,body);
+    button(el('td',undefined,row),name+'の手帳',()=>{target=person;pane='personal';render();});
+    const current=stored(person,day);
+    el('small',[current.mood,current.journal].filter(Boolean).join('　')||'未記入',el('td',undefined,row));
+    const cell=el('td',undefined,row);
+    const input=field(cell,name+'への返信',current.reply,'textarea');
+    button(cell,'返信を保存',()=>{record(person,day).reply=input.value.trim(); save();});
+  }
+}
+function render() {
+  view.replaceChildren();
+  notice.textContent='';
+  document.querySelector('#range').textContent=monday+' ～ '+shift(monday,6);
+  const nav=el('div',undefined,view,'bar');
+  if(canEditSchedule()) {
+    button(nav,role.value==='teacher'?'リフレクション一覧':'週間手帳',()=>{pane='';render();});
+    button(nav,'時間割・学習連絡を入力',()=>{pane='schedule';render();});
+  }
+  if(pane==='schedule') schedule();
+  else if(role.value==='teacher'&&pane==='personal') week(target,false);
+  else if(role.value==='teacher') teacher();
+  else week(role.value,true);
+}
+role.onchange=()=>{pane='';render();};
+document.querySelector('#prev').onclick=()=>{monday=shift(monday,-7);render();};
+document.querySelector('#next').onclick=()=>{monday=shift(monday,7);render();};
+render();
+</script>
+</body>
+</html>
