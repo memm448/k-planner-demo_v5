@@ -28,6 +28,21 @@
 .weekly-reflections p{margin:2px 0;white-space:pre-wrap;font-size:.9rem}
 @media(max-width:720px){.weekly-layout{grid-template-columns:minmax(0,1fr)}.weekly-reflections{display:grid;grid-template-columns:repeat(auto-fit,minmax(115px,1fr));gap:8px}}
 .day details summary{cursor:pointer;color:#23604f;overflow-wrap:anywhere}
+.today-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start}
+.today-heading{display:flex;gap:16px;align-items:center;margin-bottom:14px;background:#e8f2ed;border:1px solid #c1d8cd;border-radius:8px;padding:14px}
+.today-heading h2,.today-heading p{margin-bottom:4px}
+.cat{position:relative;isolation:isolate;display:grid;place-items:center;flex:0 0 76px;height:68px}
+.cat-face{width:63px;height:49px;margin-top:8px;border:2px solid #674630;border-radius:46%;background:#ffdeb0;position:relative}
+.ear{position:absolute;z-index:-1;top:7px;width:24px;height:24px;background:#ffbd7b;border:2px solid #674630;border-radius:5px;transform:rotate(20deg)}
+.ear.left{left:10px}.ear.right{right:10px;transform:rotate(-20deg)}
+.eyes{position:absolute;top:15px;left:12px;right:12px;display:flex;justify-content:space-between}
+.eyes i{width:7px;height:9px;background:#674630;border-radius:50%}
+.mouth{position:absolute;top:25px;left:22px;width:15px;height:9px;border-bottom:3px solid #674630;border-radius:50%}
+.low .eyes i,.sad .eyes i{height:5px;transform:rotate(15deg)}
+.low .mouth{border-radius:0}.sad .mouth{border-bottom:0;border-top:3px solid #674630;top:31px}
+.bell{position:absolute;bottom:0;background:#ffcf5c;color:#674630;border:1px solid #674630;border-radius:50%;width:17px;height:17px;text-align:center;font:bold 11px/15px system-ui}
+.demo-controls{margin-top:18px}.demo-controls summary{cursor:pointer;color:#23604f}
+@media(max-width:680px){.today-grid{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
@@ -35,7 +50,7 @@
 <main>
 <div class="bar">
 <label>利用者 <select id="role"><option value="a">１年１組１番（学習係）</option><option value="b">１年１組２番（生徒）</option><option value="teacher">１年１組の担任</option></select></label>
-<button id="prev">前の週</button><strong id="range"></strong><button id="next">次の週</button>
+<span id="week-controls"><button id="prev">前の週</button> <strong id="range"></strong> <button id="next">次の週</button></span>
 </div>
 <p id="status" role="status"></p>
 <div id="view"></div>
@@ -53,16 +68,26 @@ function shift(value, days) {
   return iso(result);
 }
 const today = new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Tokyo'}).format(new Date());
-let monday = shift(today, -((date(today).getUTCDay()+6)%7));
+const weekdayIndex = day => (date(day).getUTCDay()+6)%7;
+const weekStart = day => shift(day,-weekdayIndex(day));
+let monday = weekStart(today);
 const seed = {
   lessons:{[monday]:{event:'図書返却日', periods:{1:{subject:'国語',bring:'教科書',homework:'漢字練習'},2:{subject:'数学',bring:'定規',homework:'ワーク p.24'}}}},
   personal:{a:{[monday]:{tasks:[{title:'数学ワーク',plannedStart:'17:00',plannedEnd:'17:20',planned:20,done:true,actualStart:'17:02',actualEnd:'17:20',actual:18}],mood:'落ち着いた',journal:'早めに取りかかることができた。',reply:'明日も始める時刻を決めてみましょう。'}},b:{}}
 };
+let sampleDay=shift(today,1);
+while(weekdayIndex(sampleDay)>=5) sampleDay=shift(sampleDay,1);
+seed.lessons[sampleDay] = {event:'朝読書',periods:{
+  1:{subject:'英語',bring:'英語ワーク',homework:'ワーク p.18'},
+  2:{subject:'理科',bring:'ノート',homework:''}
+}};
 let db = structuredClone(seed);
 try { const saved = localStorage.getItem(stateKey); if(saved) db = JSON.parse(saved); } catch {}
 let selectedDay = 0;
 let target = 'a';
-let pane = '';
+let pane = 'today';
+let demoDay = null;
+let demoVisits = {};
 const role = document.querySelector('#role');
 const view = document.querySelector('#view');
 const notice = document.querySelector('#status');
@@ -218,6 +243,171 @@ function studyRecord(card, task, editable, remove) {
     if(confirm('この計画を削除しますか？')) {remove();save();}
   }).className='outline';
 }
+function sharedSchedule(card,shared) {
+  el('small','行事',card); el('p',shared?.event || '―',card);
+  el('small','時間割・準備物・宿題',card);
+  for(const [period,item] of Object.entries(shared?.periods || {})) {
+    const line = el('div',period+'校時　'+item.subject,card,'entry');
+    if(item.bring) el('small','準備　'+item.bring,line);
+    if(item.homework) el('small','宿題　'+item.homework,line);
+  }
+  if(!Object.keys(shared?.periods || {}).length) el('p','時間割・学習連絡は未登録です。',card);
+}
+function dailyStudy(card,person,day,personal,editable) {
+  personal.tasks.forEach((task,index)=>{
+    studyRecord(card,task,editable,()=>personal.tasks.splice(index,1));
+  });
+  if(editable) {
+    const editor=el('details',undefined,card);
+    el('summary','＋ 家庭学習の予定を入力',editor);
+    const title=field(editor,'学習内容','');
+    const [start,end]=timeFields(editor,'','');
+    button(editor,'計画を追加',()=>{
+      if(!title.value.trim()) {
+        notice.textContent='学習内容を入力してください。';
+        title.focus();
+        return;
+      }
+      const planned=duration(start.value,end.value);
+      if(planned<=0) {
+        notice.textContent='開始・終了時刻を入力し、終了時刻を開始時刻より後にしてください。';
+        start.focus();
+        return;
+      }
+      record(person,day).tasks.push({
+        title:title.value.trim(),plannedStart:start.value,plannedEnd:end.value,planned,done:false,actual:null
+      });
+      save();
+    });
+  }
+}
+function dailyReflection(card,person,day,personal,editable) {
+  if(editable && (personal.mood||personal.journal)) el('small','記入済み',card);
+  if(editable) {
+    const mood = select(card,'気分',['','うれしい','落ち着いた','ふつう','疲れた','気が重い'].map(value=>[value,value||'選択']),personal.mood,()=>{});
+    const journal = field(card,'今日の振り返り',personal.journal,'textarea');
+    button(card,'振り返りを保存',()=>{Object.assign(record(person,day),{mood:mood.value,journal:journal.value.trim()});save();});
+  } else el('small',[personal.mood,personal.journal].filter(Boolean).join('　')||'未記入',card);
+  if(personal.reply) el('p','先生から\n'+personal.reply,card,'reply');
+}
+function schoolDay(day) {
+  return weekdayIndex(day)<5 && !(db.daysOff || []).includes(day);
+}
+function nextSchoolDay(day) {
+  do { day=shift(day,1); } while(!schoolDay(day));
+  return day;
+}
+function missedSchoolDays(previous,day) {
+  let missed=0;
+  for(let date=nextSchoolDay(previous);date<day&&missed<3;date=nextSchoolDay(date)) missed++;
+  return missed;
+}
+function visit(previous,day) {
+  if(previous?.date===day) return previous;
+  if(previous && previous.date>day) return {date:day,face:'happy'};
+  const missed=previous ? missedSchoolDays(previous.date,day) : 0;
+  if(missed>=3 || previous?.face==='away') {
+    const consecutive=previous?.firstReturn && schoolDay(day) && nextSchoolDay(previous.firstReturn)===day;
+    if(consecutive) return {date:day,face:'back'};
+    const firstReturn=schoolDay(day) ? day : missed>=3 ? null : previous?.firstReturn;
+    return {date:day,face:'away',firstReturn};
+  }
+  return {date:day,face:missed===2?'sad':missed===1?'low':'happy'};
+}
+function markVisit() {
+  const person=role.value;
+  if(person==='teacher') return;
+  const users=demoDay ? demoVisits : (db.visits ??= {});
+  const previous=users[person];
+  const current=visit(previous,demoDay || today);
+  if(previous && previous.date>current.date) return;
+  users[person]=current;
+  if(!demoDay && previous!==current) {
+    try { localStorage.setItem(stateKey,JSON.stringify(db)); } catch {}
+  }
+}
+function mascot(parent,face) {
+  if(face==='away') return;
+  const cat=el('div',undefined,parent,'cat '+face);
+  cat.setAttribute('aria-hidden','true');
+  el('span',undefined,cat,'ear left'); el('span',undefined,cat,'ear right');
+  const head=el('span',undefined,cat,'cat-face');
+  const eyes=el('span',undefined,head,'eyes');
+  el('i',undefined,eyes);el('i',undefined,eyes);
+  el('span',undefined,head,'mouth');
+  el('span','K',cat,'bell');
+}
+function todayView(person) {
+  const day=demoDay || today;
+  const personal=stored(person,day);
+  const next=nextSchoolDay(day);
+  const face=(demoDay ? demoVisits : db.visits)?.[person]?.face || 'happy';
+  const messages={
+    happy:['笑顔のくしマニャ〜','今日も会えたね！'],
+    low:['少し元気のないくしマニャ〜','また会えてうれしいよ'],
+    sad:['しょんぼりしたくしマニャ〜','久しぶり。次の登校日の予定を見てみよう'],
+    away:['くしマニャ〜はおでかけ中','登校日２日連続で手帳を開くと帰ってくるよ'],
+    back:['くしマニャ〜が帰ってきた！','ただいま！']
+  };
+  const header=el('div',undefined,view,'today-heading');
+  mascot(header,face);
+  const greeting=el('div',undefined,header);
+  el('h2','今日の手帳　'+dayLabel(day,weekdayIndex(day)),greeting);
+  el('p',messages[face][0]+'　'+messages[face][1],greeting);
+  const grid=el('div',undefined,view,'today-grid');
+  const nextPanel=el('section',undefined,grid);
+  el('h3','次の登校日の連絡　'+dayLabel(next,weekdayIndex(next)),nextPanel);
+  sharedSchedule(nextPanel,db.lessons[next]);
+  const reflectionPanel=el('section',undefined,grid);
+  el('h3','今日のひとこと',reflectionPanel);
+  dailyReflection(reflectionPanel,person,day,personal,true);
+  const studyPanel=el('section',undefined,grid);
+  el('h3','今日の家庭学習',studyPanel);
+  if(!personal.tasks.length) el('small','学習予定なし',studyPanel);
+  dailyStudy(studyPanel,person,day,personal,true);
+  const controls=el('details',undefined,view,'demo-controls');
+  controls.open=Boolean(demoDay);
+  el('summary','デモ用の日付操作',controls);
+  el('p','日を進めると、その日の手帳を開いたことになります。土日と、下で登録した休業日は登校日に数えません。',controls);
+  const actions=el('div',undefined,controls,'bar');
+  for(const [label,days] of [['次の登校日に開く',1],['１登校日空けて開く',2],['２登校日空けて開く',3],['３登校日空けて開く',4]]) {
+    button(actions,label,()=>{
+      if(!demoDay) {
+        demoDay=today;
+        demoVisits=structuredClone(db.visits || {});
+      }
+      for(let i=0;i<days;i++) demoDay=nextSchoolDay(demoDay);
+      monday=weekStart(demoDay);
+      markVisit();
+      render();
+    }).className='outline';
+  }
+  const calendar=el('div',undefined,controls);
+  const closed=field(calendar,'休業日（祝日など）','', 'input','date');
+  closed.required=true;
+  button(calendar,'休業日を登録',()=>{
+    if(!closed.reportValidity()) return;
+    const dates=(db.daysOff ??= []);
+    if(!dates.includes(closed.value)) dates.push(closed.value);
+    save();
+    view.querySelector('.demo-controls').open=true;
+  }).className='outline';
+  if(db.daysOff?.length) {
+    const dates=select(calendar,'登録済みの休業日',[...db.daysOff].sort().map(day=>[day,day]),[...db.daysOff].sort()[0],()=>{});
+    button(calendar,'選択した休業日を解除',()=>{
+      db.daysOff=db.daysOff.filter(day=>day!==dates.value);
+      save();
+      view.querySelector('.demo-controls').open=true;
+    }).className='outline';
+  }
+  if(demoDay) button(actions,'実際の今日に戻る',()=>{
+    demoDay=null;
+    demoVisits={};
+    monday=weekStart(today);
+    markVisit();
+    render();
+  });
+}
 function week(person, editable) {
   el('h2',names[person]+'の週間手帳',view);
   const layout = el('div',undefined,view,'weekly-layout');
@@ -238,48 +428,12 @@ function week(person, editable) {
       link.className='quick';
       link.setAttribute('aria-label',dayLabel(day,index)+'の学習連絡を入力');
     }
-    el('small','行事',card); el('p',shared?.event || '―',card);
-    el('small','時間割・準備物・宿題',card);
-    for(const [period,item] of Object.entries(shared?.periods || {})) {
-      const line = el('div',period+'校時　'+item.subject,card,'entry');
-      if(item.bring) el('small','準備　'+item.bring,line);
-      if(item.homework) el('small','宿題　'+item.homework,line);
-    }
+    sharedSchedule(card,shared);
     privateSchedule(card,person,day,editable);
     el('h4','家庭学習',card);
-    personal.tasks.forEach((task,index)=>{
-      studyRecord(card,task,editable,()=>personal.tasks.splice(index,1));
-    });
-    if(editable) {
-      const editor=el('details',undefined,card);
-      el('summary','＋ 家庭学習の予定を入力',editor);
-      const title=field(editor,'学習内容','');
-      const [start,end]=timeFields(editor,'','');
-      button(editor,'計画を追加',()=>{
-        if(!title.value.trim()) {
-          notice.textContent='学習内容を入力してください。';
-          title.focus();
-          return;
-        }
-        const planned=duration(start.value,end.value);
-        if(planned<=0) {
-          notice.textContent='開始・終了時刻を入力し、終了時刻を開始時刻より後にしてください。';
-          start.focus();
-          return;
-        }
-        record(person,day).tasks.push({
-          title:title.value.trim(),plannedStart:start.value,plannedEnd:end.value,planned,done:false,actual:null
-        });
-        save();
-      });
-    }
+    dailyStudy(card,person,day,personal,editable);
     el('h4','リフレクション',card);
-    if(editable) {
-      const mood = select(card,'気分',['','うれしい','落ち着いた','ふつう','疲れた','気が重い'].map(value=>[value,value||'選択']),personal.mood,()=>{});
-      const journal = field(card,'今日の振り返り',personal.journal,'textarea');
-      button(card,'振り返りを保存',()=>{Object.assign(record(person,day),{mood:mood.value,journal:journal.value.trim()});save();});
-    } else el('small',[personal.mood,personal.journal].filter(Boolean).join('　')||'未記入',card);
-    if(personal.reply) el('p','先生から\n'+personal.reply,card,'reply');
+    dailyReflection(card,person,day,personal,editable);
   });
 }
 function schedule() {
@@ -333,19 +487,26 @@ function render() {
   view.replaceChildren();
   notice.textContent='';
   document.querySelector('#range').textContent=monday+' ～ '+shift(monday,6);
+  document.querySelector('#week-controls').hidden=pane==='today' && role.value!=='teacher';
   const nav=el('div',undefined,view,'bar');
+  if(role.value!=='teacher') {
+    button(nav,'今日',()=>{pane='today';render();});
+    button(nav,'週間手帳',()=>{monday=weekStart(demoDay || today);pane='';render();});
+  }
   if(canEditSchedule()) {
-    button(nav,role.value==='teacher'?'リフレクション一覧':'週間手帳',()=>{pane='';render();});
+    if(role.value==='teacher') button(nav,'リフレクション一覧',()=>{pane='';render();});
     button(nav,'時間割・学習連絡を入力',()=>{pane='schedule';render();});
   }
   if(pane==='schedule') schedule();
   else if(role.value==='teacher'&&pane==='personal') week(target,false);
   else if(role.value==='teacher') teacher();
+  else if(pane==='today') todayView(role.value);
   else week(role.value,true);
 }
-role.onchange=()=>{pane='';render();};
+role.onchange=()=>{pane=role.value==='teacher'?'':'today';markVisit();render();};
 document.querySelector('#prev').onclick=()=>{monday=shift(monday,-7);render();};
 document.querySelector('#next').onclick=()=>{monday=shift(monday,7);render();};
+markVisit();
 render();
 </script>
 </body>
